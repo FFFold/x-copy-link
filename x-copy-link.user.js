@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X.com 一键复制帖子链接
 // @namespace    https://github.com/FFFold/x-copy-link
-// @version      1.1
+// @version      1.2
 // @description  在首页推荐流等每条帖子的操作栏添加一键复制链接按钮，无需点进详情页
 // @author       FFFold
 // @homepageURL  https://github.com/FFFold/x-copy-link
@@ -94,24 +94,53 @@
   }
 
   function getTweetUrl(article) {
-    const link = article.querySelector('a[href*="/status/"]');
-    if (!link) return null;
-    try {
-      const u = new URL(link.href);
-      return u.origin + u.pathname;
-    } catch {
-      return null;
+    const links = article.querySelectorAll('a[href*="/status/"]');
+    for (const link of links) {
+      // 跳过引用推文（嵌套 article）里的链接
+      const owner = link.closest('article');
+      if (owner && owner !== article) continue;
+      try {
+        const u = new URL(link.href, location.href);
+        // 只要 /user/status/<id>，排除 /photo/1、/video/1 等子路径
+        if (/^\/[^/]+\/status\/\d+$/.test(u.pathname)) {
+          return u.origin + u.pathname;
+        }
+      } catch {
+        // ignore invalid href
+      }
     }
+    return null;
+  }
+
+  function getActionBar(article) {
+    const groups = [...article.querySelectorAll('div[role="group"]')]
+      .filter((g) => g.closest('article') === article);
+    // 新版 X：操作栏内包含 data-engagement-action 元素
+    const newBar = groups.find((g) => g.querySelector('[data-engagement-action]'));
+    if (newBar) return newBar;
+    // 旧版 X：操作栏是文章内带按钮的 role="group"（排除新版视频容器）
+    return groups.find((g) => g.querySelector('button, [role="button"]')) || null;
+  }
+
+  function getMountTarget(bar) {
+    if (!bar.querySelector('[data-engagement-action]')) return bar;
+    // 新版操作栏最后一个子容器包含 Grok、书签、分享按钮，追加到这里
+    const share = bar.querySelector('[data-engagement-action="share"]');
+    if (share) {
+      let el = share;
+      while (el.parentElement && el.parentElement !== bar) el = el.parentElement;
+      if (el.parentElement === bar) return el;
+    }
+    return bar;
   }
 
   function install(article) {
-    if (article.hasAttribute('data-x-copy')) return;
-    article.setAttribute('data-x-copy', '1');
+    if (article.querySelector('.x-copy-btn')) return;
 
     const url = getTweetUrl(article);
     if (!url) return;
 
-    const group = article.querySelector('div[role="group"]');
+    const group = getActionBar(article);
     if (!group) return;
 
     const btn = document.createElement('div');
@@ -128,7 +157,12 @@
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       e.preventDefault();
-      const ok = await copy(url);
+      const currentUrl = getTweetUrl(article);
+      if (!currentUrl) {
+        showToast('复制失败');
+        return;
+      }
+      const ok = await copy(currentUrl);
       showToast(ok ? '链接已复制!' : '复制失败');
     });
     btn.addEventListener('keydown', (e) => {
@@ -138,11 +172,11 @@
       }
     });
 
-    group.appendChild(btn);
+    getMountTarget(group).appendChild(btn);
   }
 
   function scan() {
-    document.querySelectorAll('article[data-testid="tweet"]').forEach(install);
+    document.querySelectorAll('article').forEach(install);
   }
 
   scan();
